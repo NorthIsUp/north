@@ -25,8 +25,13 @@ use crate::{Error, Item, Menu, Result, Text};
 pub const REFRESH_COMMAND: &str = "github-refresh";
 const USAGE: &str = "github-refresh <owner/repo> <cache.json> [--limit N]";
 const GH_TIMEOUT: Duration = Duration::from_secs(25);
-/// The preview lookup runs on a keystroke, so it gives up quickly.
+/// `github-preview <number>`: the detached lookup behind a PR's "Open preview" row.
+pub const PREVIEW_COMMAND: &str = "github-preview";
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a preview lookup, found or not, is trusted.
+const PREVIEW_TTL: Duration = Duration::from_secs(600);
+/// Alfred reruns the query this often while a lookup is pending.
+const PREVIEW_RERUN: f64 = 0.3;
 const PREVIEW_QUERY: &str = "query($owner: String!, $name: String!, $environment: String!) { \
     repository(owner: $owner, name: $name) { deployments(environments: [$environment], last: 1) { \
     nodes { latestStatus { environmentUrl } } } } }";
@@ -383,8 +388,8 @@ impl Github {
         }
     }
 
-    /// "Open preview" for PR `number`'s latest deployment, if it has a URL that responds.
-    async fn preview_item(&self, number: u64) -> Option<Item> {
+    /// PR `number`'s latest preview deployment URL, if it responds.
+    async fn lookup_preview(&self, number: u64) -> Option<String> {
         let environment = self
             .preview
             .as_ref()?
@@ -421,13 +426,58 @@ impl Github {
             .status();
         // A torn-down preview no longer resolves, or its host answers 404 or 5xx.
         (!url.is_empty() && status != reqwest::StatusCode::NOT_FOUND && !status.is_server_error())
-            .then(|| Item {
-                title: format!("Open preview of #{number}"),
-                subtitle: url.to_owned(),
-                arg: format!("open {url}"),
-                valid: Some(true),
-                ..Item::default()
-            })
+            .then(|| url.to_owned())
+    }
+
+    /// `<cache>/<owner>-<repo>-preview-<number>`: the URL, or empty when there is no live preview.
+    fn preview_path(&self, number: u64) -> PathBuf {
+        cache_dir().join(format!("{}-preview-{number}", self.repo.replace('/', "-")))
+    }
+
+    /// The cached lookup, if it ran within [`PREVIEW_TTL`]: `Some("")` means no preview.
+    async fn cached_preview(&self, number: u64) -> Option<String> {
+        let path = self.preview_path(number);
+        let age = fs::metadata(&path)
+            .await
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .ok()?;
+        if age > PREVIEW_TTL {
+            return None;
+        }
+        fs::read_to_string(&path).await.ok()
+    }
+
+    async fn store_preview(&self, number: u64) -> Result<()> {
+        let url = self.lookup_preview(number).await.unwrap_or_default();
+        atomic_write(&self.preview_path(number), url.as_bytes()).await
+    }
+
+    /// The "Open preview" row from the cache, or `Err(())` while a background lookup fills it, so
+    /// the answer never waits on GitHub.
+    async fn preview_item(&self, number: u64) -> std::result::Result<Option<Item>, ()> {
+        if self.preview.is_none() {
+            return Ok(None);
+        }
+        let Some(url) = self.cached_preview(number).await else {
+            let marker = with_suffix(&self.preview_path(number), ".pid");
+            spawn_self(
+                [PREVIEW_COMMAND.to_owned(), number.to_string()],
+                &marker,
+                PREVIEW_TIMEOUT * 3,
+            )
+            .await;
+            return Err(());
+        };
+        Ok((!url.is_empty()).then(|| Item {
+            title: format!("Open preview of #{number}"),
+            subtitle: url.clone(),
+            arg: format!("open {url}"),
+            valid: Some(true),
+            ..Item::default()
+        }))
     }
 }
 
@@ -438,13 +488,27 @@ impl Feature for Github {
         args: &'a [String],
     ) -> Option<BoxFuture<'a, Result<After>>> {
         let (command, rest) = args.split_first()?;
-        (command == REFRESH_COMMAND).then(|| {
-            async move {
-                refresh_target(rest)?.fetch().await?;
-                Ok(After::Exit)
-            }
-            .boxed()
-        })
+        match command.as_str() {
+            REFRESH_COMMAND => Some(
+                async move {
+                    refresh_target(rest)?.fetch().await?;
+                    Ok(After::Exit)
+                }
+                .boxed(),
+            ),
+            PREVIEW_COMMAND => Some(
+                async move {
+                    let number = rest
+                        .first()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or(Error::Usage("github-preview <number>"))?;
+                    self.store_preview(number).await?;
+                    Ok(After::Exit)
+                }
+                .boxed(),
+            ),
+            _ => None,
+        }
     }
 
     fn answer<'a>(
@@ -484,22 +548,32 @@ impl Feature for Github {
                 let items = async {
                     match single {
                         Some(n) if hashed => prs.number_items(&n.to_string()).await,
-                        Some(n) => vec![prs.link_item(n)],
+                        // The open PR's own row when cached, so its title shows at once.
+                        Some(n) => vec![
+                            prs.load()
+                                .await
+                                .iter()
+                                .find(|pr| pr.number == n)
+                                .map_or_else(|| prs.link_item(n), PullRequest::item),
+                        ],
                         None => prs.number_items(&query[1..]).await,
                     }
                 };
                 let preview = async {
                     match single {
                         Some(n) => self.preview_item(n).await,
-                        None => None,
+                        None => Ok(None),
                     }
                 };
                 let (mut items, preview) = future::join(items, preview).await;
-                if let Some(preview) = preview {
+                if let Ok(Some(preview)) = &preview {
                     // Right after the PR itself.
-                    items.insert(items.len().min(1), preview);
+                    items.insert(items.len().min(1), preview.clone());
                 }
-                Ok(Menu::from_iter(items).or_message(empty))
+                Ok(Menu {
+                    rerun: preview.is_err().then_some(PREVIEW_RERUN),
+                    ..Menu::from_iter(items).or_message(empty)
+                })
             }
             .boxed(),
         )
@@ -727,6 +801,30 @@ mod tests {
         ));
         cache.fetch_with(good).await.unwrap();
         assert_eq!(cache.load().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn preview_rows_come_from_the_cache_only() {
+        let github = Github {
+            repo: format!("test-preview/{}", std::process::id()),
+            keyword: "prs".into(),
+            limit: 10,
+            preview: Some("preview/pr{number}".into()),
+        };
+        let path = github.preview_path(7);
+        atomic_write(&path, b"https://pr7.example.dev")
+            .await
+            .unwrap();
+        let row = github.preview_item(7).await.unwrap().unwrap();
+        assert_eq!(row.arg, "open https://pr7.example.dev");
+        atomic_write(&path, b"").await.unwrap();
+        assert_eq!(github.preview_item(7).await, Ok(None));
+        let _ = std::fs::remove_file(path);
+        let off = Github {
+            preview: None,
+            ..github
+        };
+        assert_eq!(off.preview_item(7).await, Ok(None));
     }
 
     #[tokio::test]
