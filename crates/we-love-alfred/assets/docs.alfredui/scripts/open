@@ -1,0 +1,4 @@
+#!/bin/zsh --no-rcs
+# Open the selected row's page in the default browser; Alfred UI expects one JSON object back.
+[[ $1 == http(s|)://* ]] && open -- "$1"
+print '{}'

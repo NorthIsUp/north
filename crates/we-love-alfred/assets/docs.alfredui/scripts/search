@@ -1,0 +1,11 @@
+#!/bin/zsh --no-rcs
+# Alfred UI runs this from docs.alfredui/ with none of the workflow's environment, so rebuild
+# what searching reads. Set `bin` to the workflow's binary and `keyword` to the search to run.
+bin=alfred
+keyword=""
+cd .. || exit 1
+export alfred_workflow_bundleid=$(plutil -extract bundleid raw info.plist 2>/dev/null)
+export alfred_workflow_version=$(plutil -extract version raw info.plist 2>/dev/null)
+: ${alfred_workflow_cache:=$HOME/Library/Caches/com.runningwithcrayons.Alfred/Workflow Data/$alfred_workflow_bundleid}
+export alfred_workflow_cache
+exec ./$bin ui-menu "$keyword" "$@"
