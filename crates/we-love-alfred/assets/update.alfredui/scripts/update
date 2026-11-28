@@ -1,0 +1,9 @@
+#!/bin/zsh --no-rcs
+# Alfred UI runs this from update.alfredui/ with none of the workflow's environment, so rebuild
+# what the updater reads from the workflow folder. Set `bin` to the workflow's binary name.
+bin=alfred
+cd .. || exit 1
+export alfred_workflow_version=$(plutil -extract version raw info.plist 2>/dev/null)
+export alfred_workflow_bundleid=$(plutil -extract bundleid raw info.plist 2>/dev/null)
+token=$(plutil -extract update_github_token raw prefs.plist 2>/dev/null) && export update_github_token=$token
+exec ./$bin ui-update "$@"

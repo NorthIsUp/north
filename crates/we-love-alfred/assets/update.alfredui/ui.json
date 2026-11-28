@@ -1,0 +1,33 @@
+{
+  "bundleid": "com.northisup.we-love-alfred.update",
+  "iconpath": "../icon.png",
+  "window": {
+    "id": "we_love_update_window",
+    "title": "Workflow update",
+    "size": { "width": 520, "height": 360 },
+    "padding": 16,
+    "root": {
+      "type": "view",
+      "layout": "stack",
+      "spacing": 12,
+      "shortcuts": [
+        { "shortcut": "⎋", "action": { "type": "function", "src": "we_love_update_window", "args": "close" } }
+      ],
+      "events": [
+        { "triggers": "launched", "action": { "type": "script", "src": "scripts/update", "args": "start" } }
+      ],
+      "components": [
+        {
+          "id": "we_love_update_message",
+          "type": "label",
+          "text": "Starting",
+          "linebreak": "wordwrap",
+          "font": { "weight": "bold" }
+        },
+        { "id": "we_love_update_progress", "type": "progress", "progress": 0.0 },
+        { "id": "we_love_update_notes", "type": "markdownarea", "text": "" }
+      ]
+    }
+  },
+  "pulse": { "src": "scripts/update", "args": "status", "interval": 0.25 }
+}

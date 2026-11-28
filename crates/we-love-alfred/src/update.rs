@@ -8,6 +8,7 @@
 //! one when it's the latest.
 
 use std::cmp::Reverse;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -30,6 +31,13 @@ use crate::{Error, Item, Menu, Result};
 pub const CHECK_COMMAND: &str = "self-update";
 /// Runs a check that re-offers the latest release.
 pub const FORCE_COMMAND: &str = "self-update-now";
+/// `ui-update start|status`: the Alfred UI progress window's script (`assets/update.alfredui`).
+pub const UI_COMMAND: &str = "ui-update";
+/// External Trigger id that opens the progress window.
+pub const UI_TRIGGER: &str = "we-love-update";
+const UI_MESSAGE: &str = "we_love_update_message";
+const UI_PROGRESS: &str = "we_love_update_progress";
+const UI_NOTES: &str = "we_love_update_notes";
 const STARTED_VARIABLE: &str = "we_love_update_started";
 
 /// The `[update]` config table.
@@ -42,7 +50,11 @@ const STARTED_VARIABLE: &str = "we_love_update_started";
 /// check_every = 86400             # seconds between background checks
 /// token_env = "update_github_token"
 /// clear_cache = true              # clear every cache once after an update
+/// window = true                   # offer the Alfred 6 progress window (see below)
 /// ```
+///
+/// `window` needs the workflow to ship `update.alfredui` (from this crate's `assets/`) and an
+/// External Trigger with id [`UI_TRIGGER`] connected to an Alfred UI object for it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Updater {
@@ -61,6 +73,9 @@ pub struct Updater {
     /// Clear every cache the first time a new `alfred_workflow_version` runs.
     #[serde(default)]
     pub clear_cache: bool,
+    /// Offer "Open progress window", an Alfred 6 UI with a native progress bar and the changelog.
+    #[serde(default)]
+    pub window: bool,
 }
 
 fn default_keyword() -> String {
@@ -133,6 +148,7 @@ impl Updater {
             token_env: default_token_env(),
             api_url: default_api(),
             clear_cache: false,
+            window: false,
         }
     }
 
@@ -187,13 +203,12 @@ impl Updater {
             .await
             .unwrap_or_else(|| Status::running("Starting"));
         let mut menu = status.menu("Workflow update");
-        let changes: Vec<Change> = fs::read(self.state_path("changelog"))
-            .await
-            .ok()
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .unwrap_or_default();
+        if let Some(open) = self.window_item() {
+            menu.items.push(open);
+        }
         menu.items.extend(
-            changes
+            self.changes()
+                .await
                 .into_iter()
                 .map(|change| Item::message(change.text, format!("{} changelog", change.tag))),
         );
@@ -201,6 +216,70 @@ impl Updater {
             variables: [(STARTED_VARIABLE.to_owned(), "1".to_owned())].into(),
             ..menu
         })
+    }
+
+    async fn changes(&self) -> Vec<Change> {
+        fs::read(self.state_path("changelog"))
+            .await
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default()
+    }
+
+    /// A row that fires [`UI_TRIGGER`], when `window` is on and this runs inside Alfred.
+    fn window_item(&self) -> Option<Item> {
+        let bundle = std::env::var("alfred_workflow_bundleid").ok()?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        if !self.window || bundle.is_empty() || !bundle.chars().all(plain) {
+            return None;
+        }
+        Some(Item {
+            title: "Open progress window".into(),
+            subtitle: "Progress bar and the full changelog in their own window".into(),
+            arg: format!(
+                "zsh://osascript -e 'tell application id \"com.runningwithcrayons.Alfred\" to \
+                 run trigger \"{UI_TRIGGER}\" in workflow \"{bundle}\"'"
+            ),
+            valid: Some(true),
+            ..Item::default()
+        })
+    }
+
+    /// The progress window's state: message, bar, changelog; the pulse stops once finished.
+    ///
+    /// `start` begins a forced check first, like the `update` keyword does.
+    pub async fn ui(&self, start: bool) -> crate::ui::Actions {
+        let job = self.job();
+        if start {
+            job.start([FORCE_COMMAND], Duration::ZERO, "Starting").await;
+        }
+        let status = job
+            .status()
+            .await
+            .unwrap_or_else(|| Status::running("Starting"));
+        let progress = status
+            .progress
+            .map_or(if status.running { 0.0 } else { 1.0 }, |p| {
+                f64::from(p) / 100.0
+            });
+        let mut notes = String::new();
+        let mut tag = None;
+        for change in self.changes().await {
+            if tag.as_ref() != Some(&change.tag) {
+                let _ = write!(notes, "\n### {}\n\n", change.tag);
+                tag = Some(change.tag);
+            }
+            let _ = writeln!(notes, "- {}", change.text);
+        }
+        let actions = crate::ui::Actions::default()
+            .set(UI_MESSAGE, serde_json::json!({ "text": status.message }))
+            .set(UI_PROGRESS, serde_json::json!({ "progress": progress }))
+            .set(UI_NOTES, serde_json::json!({ "text": notes.trim_start() }));
+        if status.running {
+            actions
+        } else {
+            actions.stop_pulse()
+        }
     }
 
     /// Check for a newer release than `$alfred_workflow_version`, download it and open it.
@@ -383,6 +462,16 @@ impl Feature for Updater {
         let force = match args.first()?.as_str() {
             CHECK_COMMAND => false,
             FORCE_COMMAND => true,
+            UI_COMMAND => {
+                let start = args.get(1).is_some_and(|a| a == "start");
+                return Some(
+                    async move {
+                        println!("{}", self.ui(start).await);
+                        Ok(After::Exit)
+                    }
+                    .boxed(),
+                );
+            }
             _ => return None,
         };
         Some(
@@ -515,6 +604,57 @@ mod tests {
         );
         let _ = std::fs::remove_file(up_to_date.state_path("status"));
         let _ = std::fs::remove_file(up_to_date.state_path("changelog"));
+    }
+
+    #[tokio::test]
+    async fn ui_window_mirrors_status_and_changelog() {
+        let ui_json: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/update.alfredui/ui.json")).unwrap();
+        let text = ui_json.to_string();
+        for id in [UI_MESSAGE, UI_PROGRESS, UI_NOTES] {
+            assert!(
+                text.contains(&format!("\"id\":\"{id}\"")),
+                "{id} missing from ui.json"
+            );
+        }
+
+        let updater = updater("ui", String::new());
+        let downloading = Status {
+            running: true,
+            message: "Downloading v2 (3 MB)".into(),
+            progress: Some(40),
+        };
+        updater.job().report(&downloading).await.unwrap();
+        let changes =
+            [("v2", "New thing"), ("v2", "Fix"), ("v1", "Old")].map(|(tag, text)| Change {
+                tag: tag.into(),
+                text: text.into(),
+            });
+        atomic_write(
+            &updater.state_path("changelog"),
+            &serde_json::to_vec(&changes).unwrap(),
+        )
+        .await
+        .unwrap();
+        let running = serde_json::to_value(updater.ui(false).await).unwrap();
+        assert_eq!(running["update"]["ids"][UI_PROGRESS]["progress"], 0.4);
+        assert_eq!(
+            running["update"]["ids"][UI_MESSAGE]["text"],
+            "Downloading v2 (3 MB)"
+        );
+        assert_eq!(
+            running["update"]["ids"][UI_NOTES]["text"],
+            "### v2\n\n- New thing\n- Fix\n\n### v1\n\n- Old\n"
+        );
+        assert!(running.get("pulse").is_none());
+
+        updater.report(false, "Done").await.unwrap();
+        let done = serde_json::to_value(updater.ui(false).await).unwrap();
+        assert_eq!(done["update"]["ids"][UI_PROGRESS]["progress"], 1.0);
+        assert_eq!(done["pulse"]["interval"], 0.0);
+        for extension in ["status", "changelog"] {
+            let _ = std::fs::remove_file(updater.state_path(extension));
+        }
     }
 
     #[tokio::test]

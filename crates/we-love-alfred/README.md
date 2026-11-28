@@ -35,6 +35,9 @@ GitHub). `run` handles one invocation:
 
 Every workflow also answers `update` (with an `[update]` table) and `clear cache`, on their own
 or after any keyword (`py update`, `ruff clear cache`), before any route can claim them.
+With `[update] window = true`, `update` also offers an Alfred 6 progress window: copy
+`assets/update.alfredui` into the workflow (set `bin` in its `scripts/update`), and add an External
+Trigger with id `we-love-update` connected to an Alfred UI object pointing at `update.alfredui`.
 
 Implement `Feature` and add it with `.feature(…)` for anything the config
 can't express.
