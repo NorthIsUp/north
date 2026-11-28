@@ -19,6 +19,7 @@ pub mod shell;
 mod sources;
 pub mod tailscale;
 mod template;
+pub mod ui;
 pub mod update;
 mod workflow;
 
