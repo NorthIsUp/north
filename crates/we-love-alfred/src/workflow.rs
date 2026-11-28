@@ -198,11 +198,27 @@ impl Workflow {
             },
             None => args.first().is_some_and(|a| a == NO_CACHE),
         };
-        let query = args[usize::from(rebuild)..].join(" ").trim().to_owned();
+        // `ui-menu <keyword> <text>`: the answer for `<keyword> <text>`, as Alfred UI dataview rows.
+        let ui = !rebuild && args.first().is_some_and(|a| a == crate::ui::MENU_COMMAND);
+        let (query, text) = if ui {
+            let keyword = args.get(1).map_or("", String::as_str);
+            let text = args.get(2..).unwrap_or_default().join(" ");
+            (format!("{keyword} {text}").trim().to_owned(), text)
+        } else {
+            let query = args[usize::from(rebuild)..].join(" ").trim().to_owned();
+            (query.clone(), query)
+        };
+        let emit = |menu: Menu| {
+            if ui {
+                crate::ui::menu(&menu, &text).to_string()
+            } else {
+                menu.to_string()
+            }
+        };
         if !rebuild {
             future::join_all(self.features().map(|f| f.background(&self.ctx))).await;
             if let Some(answer) = self.answer(&query) {
-                println!("{}", answer.await?);
+                println!("{}", emit(answer.await?));
                 return Ok(());
             }
         }
@@ -217,7 +233,7 @@ impl Workflow {
                 menu
             }
         };
-        println!("{}", menu.filter(&query));
+        println!("{}", emit(menu.filter(&query)));
         Ok(())
     }
 

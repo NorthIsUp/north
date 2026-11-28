@@ -39,6 +39,11 @@ With `[update] window = true`, `update` also offers an Alfred 6 progress window:
 `assets/update.alfredui` into the workflow (set `bin` in its `scripts/update`), and add an External
 Trigger with id `we-love-update` connected to an Alfred UI object pointing at `update.alfredui`.
 
+`assets/docs.alfredui` is a search window for any workflow: a search field and results on the left,
+the selected result's `open <url>` page on the right, ⏎ opens it in the browser. Copy it in, set
+`bin` and `keyword` (the search it runs, e.g. `pydocs`) in `scripts/search`, and launch it from a
+Keyword or External Trigger connected to an Alfred UI object; the typed query arrives as `args[0]`.
+
 Implement `Feature` and add it with `.feature(…)` for anything the config
 can't express.
 

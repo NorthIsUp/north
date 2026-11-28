@@ -1,0 +1,120 @@
+{
+  "bundleid": "com.northisup.we-love-alfred.docs",
+  "iconpath": "../icon.png",
+  "variablesconfig": {
+    "we_love_query": { "src": "args[0]", "default": "" }
+  },
+  "window": {
+    "id": "we_love_docs_window",
+    "title": "Docs",
+    "size": { "width": 1280, "height": 800 },
+    "frameautosave": true,
+    "root": {
+      "shortcuts": [
+        { "shortcut": "⎋", "action": { "type": "function", "src": "we_love_docs_window", "args": "close" } },
+        { "shortcut": "↑", "action": { "type": "function", "src": "we_love_results", "args": "selectup" } },
+        { "shortcut": "↓", "action": { "type": "function", "src": "we_love_results", "args": "selectdown" } }
+      ],
+      "events": [
+        {
+          "triggers": "launched",
+          "action": [
+            { "type": "script", "src": "scripts/search", "args": "{var:we_love_query}" },
+            { "type": "function", "src": "we_love_results", "args": "selectfirst" }
+          ]
+        }
+      ],
+      "type": "view",
+      "layout": "border",
+      "components": [
+        {
+          "constraints": { "region": "left", "size": { "width": 380 } },
+          "type": "view",
+          "layout": "border",
+          "padding": 12,
+          "spacing": 8,
+          "components": [
+            {
+              "constraints": { "region": "top" },
+              "id": "we_love_search",
+              "type": "textfield",
+              "placeholder": "Search",
+              "text": "{var:we_love_query}",
+              "focus": true,
+              "font": { "size": 16 },
+              "events": [
+                {
+                  "triggers": "typingstopped",
+                  "action": [
+                    { "type": "script", "src": "scripts/search", "args": "{value:self.text}" },
+                    { "type": "function", "src": "we_love_results", "args": "selectfirst" }
+                  ]
+                },
+                {
+                  "triggers": "actioned",
+                  "action": { "type": "script", "src": "scripts/open", "args": "{value:we_love_results.selected.url}" }
+                }
+              ]
+            },
+            {
+              "constraints": { "region": "centre" },
+              "id": "we_love_results",
+              "type": "dataview",
+              "behaviour": { "selection": { "wrap": "vertical" } },
+              "events": [
+                {
+                  "triggers": "changed",
+                  "action": {
+                    "type": "json",
+                    "variables": { "url": "{value:self.selected.url}" },
+                    "src": { "update": { "ids": { "we_love_page": { "src": "{var:url}" } } } }
+                  }
+                },
+                {
+                  "triggers": "doubleclicked",
+                  "action": { "type": "script", "src": "scripts/open", "args": "{value:self.selected.url}" }
+                }
+              ],
+              "data": { "src": [] },
+              "cell": {
+                "height": 48,
+                "init": {
+                  "we_love_cell.background": null,
+                  "we_love_title.colour": "labelColor",
+                  "we_love_subtitle.colour": "secondaryLabelColor"
+                },
+                "selected": {
+                  "we_love_cell.background": "alfredSelectedResultBackgroundColor",
+                  "we_love_title.colour": "alfredSelectedResultTextColor",
+                  "we_love_subtitle.colour": "alfredSelectedResultTextColor"
+                },
+                "root": {
+                  "id": "we_love_cell",
+                  "type": "view",
+                  "layout": "inline",
+                  "spacing": 8,
+                  "padding": 6,
+                  "cornerradius": 6,
+                  "components": [
+                    { "id": "we_love_icon", "type": "imageview", "constraints": { "size": { "width": 24, "height": 24 } } },
+                    {
+                      "type": "view",
+                      "layout": "inline",
+                      "direction": "vertical",
+                      "components": [
+                        { "id": "we_love_title", "type": "label", "font": { "weight": "medium" } },
+                        { "id": "we_love_subtitle", "type": "label", "font": { "size": "small" } }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        { "constraints": { "region": "centre" }, "id": "we_love_page", "type": "webkitview", "src": "" }
+      ]
+    }
+  },
+  "pulse": { "src": "scripts/search", "args": "{var:we_love_query}", "interval": 0 }
+}
