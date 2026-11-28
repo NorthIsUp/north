@@ -313,7 +313,7 @@ impl PullRequestCache {
             .collect();
         let tags: Vec<String> = numbers.iter().map(|n| format!("#{n}")).collect();
         Item {
-            title: format!("Open PRs {}", tags.join(", ")),
+            title: format!("Open {} @ {}", tags.join(", "), self.repo),
             subtitle: format!("{} tabs", urls.len()),
             arg: format!("open {}", urls.join(" ")),
             valid: Some(true),
@@ -325,7 +325,7 @@ impl PullRequestCache {
     pub fn link_item(&self, number: u64) -> Item {
         let url = format!("https://github.com/{}/pull/{number}", self.repo);
         Item {
-            title: format!("Open PR #{number}"),
+            title: format!("Open #{number} @ {}", self.repo),
             arg: format!("open {url}"),
             subtitle: url,
             valid: Some(true),
@@ -754,7 +754,7 @@ mod tests {
                 && github.answer(&ctx, "PRS x").is_some()
         );
         let tabs = github.answer(&ctx, "#5299,#5297").unwrap().await.unwrap();
-        assert_eq!(tabs.items[0].title, "Open PRs #5299, #5297");
+        assert_eq!(tabs.items[0].title, "Open #5299, #5297 @ acme/app");
         assert_eq!(
             tabs.items[0].arg,
             format!(
@@ -764,6 +764,6 @@ mod tests {
         );
         assert_eq!(tabs.items.len(), 3);
         let single = github.answer(&ctx, "5299!").unwrap().await.unwrap();
-        assert_eq!(single.items[0].title, "Open PR #5299");
+        assert_eq!(single.items[0].title, "Open #5299 @ acme/app");
     }
 }
